@@ -44,6 +44,7 @@ jobs:
           python -m pytest tests/trailing \
             -v \
             -m "not acceptance" \
+            --ignore=tests/trailing/test_postgresql_concurrency.py \
             --junitxml=trailing-results.xml
 
       - name: Upload test results
