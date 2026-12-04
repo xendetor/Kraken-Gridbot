@@ -1,0 +1,45 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Zugangsdaten
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*
+*secrets*
+
+# Datenbanken
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+
+# Logs
+*.log
+logs/
+
+# Backups
+*.bak
+*.backup
+backups/
+*backup*
+
+# Lokale Berichte
+github_security_report.txt
+
+# IDE
+.vscode/
+.idea/
+
+# Betriebssystem
+Thumbs.db
+.DS_Store
