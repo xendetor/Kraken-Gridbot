@@ -57,8 +57,8 @@ def test_restart_restores_high_and_latches_pending_intent(store):
     try:
         reopened = TrailingPositionStore(engine)
         assert D(reopened.get(*KEY)["highest_price"]) == D("52000")
-        assert not reopened.record_price(*KEY, price=D("51740.01"), expected_revision=2)
-        assert reopened.record_price(*KEY, price=D("51740"), expected_revision=2)
+        assert not reopened.record_price(*KEY, price=D("51480.01"), expected_revision=2)
+        assert reopened.record_price(*KEY, price=D("51480"), expected_revision=2)
         pending = reopened.get(*KEY)
         assert pending["status"] == "SELL_PENDING"
         assert pending["sell_intent_id"]
