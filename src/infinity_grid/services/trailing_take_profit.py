@@ -7,7 +7,7 @@ from decimal import Decimal
 @dataclass(frozen=True)
 class TrailingPosition:
     target_price: Decimal
-    distance: Decimal = Decimal("0.005")
+    distance: Decimal = Decimal("0.01")
     highest_price: Decimal | None = None
     sell_triggered: bool = False
 

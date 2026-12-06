@@ -50,7 +50,7 @@ class TrailingPositionStore:
 
     def register(self, userref: int, symbol: str, buy_txid: str, *,
                  volume: Decimal, target_price: Decimal,
-                 distance: Decimal = Decimal("0.005")) -> bool:
+                 distance: Decimal = Decimal("0.01")) -> bool:
         """Return True on insert; an identical replay returns False."""
         if not symbol.strip() or not buy_txid.strip():
             raise ValueError("symbol and buy_txid are required")
