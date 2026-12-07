@@ -157,7 +157,37 @@ class GridHODLStrategy(GridStrategyBase):
         if not self._config.dry_run:
             raise RuntimeError("Trailing dispatch test wiring requires dry-run")
         return {"pending_buys": callbacks[0], "dispatch_pending": callbacks[1]}
-    def _after_buy_acknowledged(self, buy_txid: str) -> None:
+    def _register_verified_trailing_buy(
+        self, *, buy_txid: str, order_response, trades_response,
+        ledger_entries, ledger_complete: bool,
+        available_unreserved_base: Decimal, minimum_volume: Decimal,
+        truncate_volume, target_price: Decimal,
+    ) -> str:
+        """Register a new trailing buy using existing validated handoff logic.
+
+        Call only after authoritative Kraken execution and fee evidence exists.
+        This method does not fetch orders, send orders, or alter GridBase.
+        """
+        if self._config.dry_run:
+            return "LIMIT"
+        eligibility = self._trailing_buy_eligibility
+        routes = self._trailing_sell_routes
+        if eligibility is None or routes is None:
+            return "LIMIT"
+        if not ledger_complete:
+            raise ValueError("Ledger evidence is not confirmed complete")
+        if not isinstance(target_price, Decimal) or not target_price.is_finite() or target_price <= 0:
+            raise ValueError("Invalid target price")
+        from infinity_grid.services.trailing_buy_handoff import TrailingBuyHandoff
+        return TrailingBuyHandoff(eligibility=eligibility, routes=routes).preview_and_register(
+            enabled=True, userref=self._config.userref, symbol="BTC/EUR",
+            buy_txid=buy_txid, order_response=order_response,
+            trades_response=trades_response, ledger_entries=ledger_entries,
+            ledger_complete=ledger_complete,
+            available_unreserved_base=available_unreserved_base,
+            minimum_volume=minimum_volume, truncate_volume=truncate_volume,
+            target_price=target_price,
+        )    def _after_buy_acknowledged(self, buy_txid: str) -> None:
         store = self._trailing_buy_eligibility
         if store is None or not isinstance(buy_txid, str) or not buy_txid.strip():
             return
