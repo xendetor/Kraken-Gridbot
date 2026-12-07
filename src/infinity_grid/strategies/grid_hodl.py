@@ -51,7 +51,8 @@ class GridHODLStrategy(GridStrategyBase):
         self._trailing_sell_routes = None
         self._trailing_positions = None
         self._trailing_buy_eligibility = None
-        self._trailing_price_processor = None        
+        self._trailing_price_processor = None
+        self._trailing_dispatch_callbacks = None        
 
         if config.dry_run or (
             config.exchange.lower() != "kraken"
@@ -93,6 +94,22 @@ class GridHODLStrategy(GridStrategyBase):
             scanner = pending_trailing_buys
         return scanner(positions, routes, userref=self._config.userref, symbol="BTC/EUR")
 
+    def _attach_trailing_dispatch_for_tests(self, *, pending_buys, dispatch_pending) -> None:
+        """Allow mock dispatch only in dry-run test instances, never in live mode."""
+        if not self._config.dry_run:
+            raise RuntimeError("Trailing dispatch test wiring requires dry-run")
+        if not callable(pending_buys) or not callable(dispatch_pending):
+            raise ValueError("Provide both callable dispatch callbacks")
+        self._trailing_dispatch_callbacks = (pending_buys, dispatch_pending)
+
+    def _trailing_worker_dispatch_kwargs(self) -> dict:
+        """Normal startup remains inert; test callbacks are explicit."""
+        callbacks = getattr(self, "_trailing_dispatch_callbacks", None)
+        if callbacks is None:
+            return {}
+        if not self._config.dry_run:
+            raise RuntimeError("Trailing dispatch test wiring requires dry-run")
+        return {"pending_buys": callbacks[0], "dispatch_pending": callbacks[1]}
     def _after_buy_acknowledged(self, buy_txid: str) -> None:
         store = self._trailing_buy_eligibility
         if store is None or not isinstance(buy_txid, str) or not buy_txid.strip():
@@ -155,7 +172,7 @@ class GridHODLStrategy(GridStrategyBase):
             if trailing_enabled:
                 workers.append(
                     asyncio.create_task(
-                        self._run_trailing_worker()
+                        self._run_trailing_worker(**self._trailing_worker_dispatch_kwargs())
                     )
                 )
 
