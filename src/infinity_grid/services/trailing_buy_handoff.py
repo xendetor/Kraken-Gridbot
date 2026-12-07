@@ -51,4 +51,4 @@ class TrailingBuyHandoff:
                                    requested='TRAILING',
                                    volume=snapshot['sellable_base'],
                                    target_price=target_price,
-                                   distance=Decimal('0.005'))
+                                   distance=Decimal('0.01'))
