@@ -221,6 +221,24 @@ class GridHODLStrategy(GridStrategyBase):
             pending_buys=pending, dispatch_pending=manager.dispatch_pending,
         )
 
+    def _complete_simulated_trailing_cycle(self, *, buy_txid, expected_volume,
+                                           dispatch, observations, reservations,
+                                           followup_callback):
+        """Verify filled sell and invoke a mock follow-up once in dry-run only."""
+        if not self._config.dry_run:
+            raise RuntimeError("Simulation only; live follow-up is disabled")
+        if not callable(followup_callback):
+            raise ValueError("A simulated follow-up callback is required")
+        from infinity_grid.services.trailing_followup_gate import TrailingFollowupGate
+        gate = TrailingFollowupGate(dispatch=dispatch, observations=observations,
+                                    reservations=reservations)
+        fresh, row = gate.reserve_verified(self._config.userref, "BTC/EUR",
+                                            buy_txid, expected_volume)
+        if not fresh:
+            return "ALREADY_RESERVED"
+        # A durable reservation is not a live order-send authorization.
+        followup_callback(row)
+        return "SIMULATED_FOLLOWUP"
     def _after_buy_acknowledged(self, buy_txid: str) -> None:
         store = self._trailing_buy_eligibility
         if store is None or not isinstance(buy_txid, str) or not buy_txid.strip():
