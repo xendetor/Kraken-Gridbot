@@ -43,7 +43,7 @@ class TrailingRouteSelector:
                 requested="TRAILING",
                 volume=volume,
                 target_price=target_price,
-                distance=Decimal("0.005"),
+                distance=Decimal("0.01"),
             )
 
         return self._routes.reserve(

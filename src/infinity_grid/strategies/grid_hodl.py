@@ -49,8 +49,13 @@ class GridHODLStrategy(GridStrategyBase):
         super().__init__(config, event_bus, state_machine, db)
 
         self._trailing_sell_routes = None
+        self._trailing_positions = None
         self._trailing_buy_eligibility = None
-        self._trailing_price_processor = None        
+        self._trailing_price_processor = None
+        self._trailing_dispatch_callbacks = None
+        self._trailing_reconcile_shadow = False
+        self._trailing_reconcile_engine = None
+        self._trailing_reconcile_last = 0.0        
 
         if config.dry_run or (
             config.exchange.lower() != "kraken"
@@ -60,6 +65,11 @@ class GridHODLStrategy(GridStrategyBase):
             return
 
         positions = TrailingPositionStore(db.engine)
+        self._trailing_positions = positions
+        self._trailing_reconcile_engine = db.engine
+        self._trailing_reconcile_shadow = (
+            getenv("INFINITY_GRID_TRAILING_RECONCILE_SHADOW", "false").strip().lower() == "true"
+        )
 
         routes = TrailingSellRouteStore(positions)
         routes.init_schema()
@@ -80,6 +90,155 @@ class GridHODLStrategy(GridStrategyBase):
             eligibility.init_schema()
             self._trailing_buy_eligibility = eligibility
 
+    def _observe_pending_trailing_buys(self, *, scanner=None) -> tuple[str, ...]:
+        """Read-only inspection; never reserves or submits a Kraken order."""
+        positions = getattr(self, "_trailing_positions", None)
+        routes = getattr(self, "_trailing_sell_routes", None)
+        if positions is None or routes is None:
+            return ()
+        if scanner is None:
+            from infinity_grid.services.trailing_market_dispatch_bridge import pending_trailing_buys
+            scanner = pending_trailing_buys
+        return scanner(positions, routes, userref=self._config.userref, symbol="BTC/EUR")
+
+    def _reconcile_trailing_pending(self, buy_txids, *, now=None) -> tuple[tuple[str, str], ...]:
+        """Read-only, rate-limited Kraken reconciliation of already reserved sales.
+
+        Never creates a reservation, sends an order, or releases a dispatch lock.
+        """
+        if not getattr(self, "_trailing_reconcile_shadow", False) or not buy_txids:
+            return ()
+        from time import monotonic
+        if now is None:
+            now = monotonic()
+        last = getattr(self, "_trailing_reconcile_last", 0.0)
+        if now - last < 30.0:
+            return ()
+        self._trailing_reconcile_last = now
+        from infinity_grid.infrastructure.trailing_dispatch import TrailingDispatchStore
+        from infinity_grid.infrastructure.trailing_reconciliation_store import TrailingReconciliationStore
+        from infinity_grid.infrastructure.trailing_database import TrailingPositionStore
+        from infinity_grid.services.trailing_reconciliation_runner import TrailingReconciliationRunner
+        engine = self._trailing_reconcile_engine
+        dispatch = TrailingDispatchStore(engine)
+        results = TrailingReconciliationStore(engine)
+        results.init_schema()
+        positions = TrailingPositionStore(engine)
+        runner = TrailingReconciliationRunner(
+            dispatch=dispatch, results=results, rest_api=self._rest_api,
+            userref=self._config.userref, symbol="BTC/EUR",
+        )
+        observations = []
+        for buy_txid in buy_txids:
+            if dispatch.get(self._config.userref, "BTC/EUR", buy_txid) is None:
+                continue
+            row = positions.get(self._config.userref, "BTC/EUR", buy_txid)
+            if row is None:
+                raise ValueError("Missing trailing position during reconciliation")
+            volume = Decimal(row["volume"])
+            if not volume.is_finite() or volume <= 0:
+                raise ValueError("Invalid trailing position volume")
+            result = runner.check_reserved(buy_txid, volume)
+            observations.append((buy_txid, result.status))
+        return tuple(observations)
+    def _attach_trailing_dispatch_for_tests(self, *, pending_buys, dispatch_pending) -> None:
+        """Allow mock dispatch only in dry-run test instances, never in live mode."""
+        if not self._config.dry_run:
+            raise RuntimeError("Trailing dispatch test wiring requires dry-run")
+        if not callable(pending_buys) or not callable(dispatch_pending):
+            raise ValueError("Provide both callable dispatch callbacks")
+        self._trailing_dispatch_callbacks = (pending_buys, dispatch_pending)
+
+    def _trailing_worker_dispatch_kwargs(self) -> dict:
+        """Normal startup remains inert; test callbacks are explicit."""
+        callbacks = getattr(self, "_trailing_dispatch_callbacks", None)
+        if callbacks is None:
+            return {}
+        if not self._config.dry_run:
+            raise RuntimeError("Trailing dispatch test wiring requires dry-run")
+        return {"pending_buys": callbacks[0], "dispatch_pending": callbacks[1]}
+    def _register_verified_trailing_buy(
+        self, *, buy_txid: str, order_response, trades_response,
+        ledger_entries, ledger_complete: bool,
+        available_unreserved_base: Decimal, minimum_volume: Decimal,
+        truncate_volume, target_price: Decimal,
+    ) -> str:
+        """Register a new trailing buy using existing validated handoff logic.
+
+        Call only after authoritative Kraken execution and fee evidence exists.
+        This method does not fetch orders, send orders, or alter GridBase.
+        """
+        if self._config.dry_run:
+            return "LIMIT"
+        eligibility = self._trailing_buy_eligibility
+        routes = self._trailing_sell_routes
+        if eligibility is None or routes is None:
+            return "LIMIT"
+        if not ledger_complete:
+            raise ValueError("Ledger evidence is not confirmed complete")
+        if not isinstance(target_price, Decimal) or not target_price.is_finite() or target_price <= 0:
+            raise ValueError("Invalid target price")
+        from infinity_grid.services.trailing_buy_handoff import TrailingBuyHandoff
+        return TrailingBuyHandoff(eligibility=eligibility, routes=routes).preview_and_register(
+            enabled=True, userref=self._config.userref, symbol="BTC/EUR",
+            buy_txid=buy_txid, order_response=order_response,
+            trades_response=trades_response, ledger_entries=ledger_entries,
+            ledger_complete=ledger_complete,
+            available_unreserved_base=available_unreserved_base,
+            minimum_volume=minimum_volume, truncate_volume=truncate_volume,
+            target_price=target_price,
+        )
+
+    def _configure_simulated_market_dispatch(self, *, submit) -> None:
+        """Wire existing dispatch components for explicit dry-run simulation only.
+
+        The caller must inject a fake sender. This method never enables live
+        Kraken orders and is never called by the normal GridHODL startup.
+        """
+        if not self._config.dry_run:
+            raise RuntimeError("Market dispatch simulation requires dry-run")
+        if not callable(submit):
+            raise ValueError("A callable simulated sender is required")
+        if self._trailing_positions is None or self._trailing_sell_routes is None:
+            raise RuntimeError("Trailing stores are unavailable")
+        if self._trailing_dispatch_callbacks is not None:
+            raise RuntimeError("Trailing dispatch already configured")
+        from infinity_grid.infrastructure.trailing_dispatch import TrailingDispatchStore
+        from infinity_grid.services.trailing_order_manager import TrailingOrderManager
+        from infinity_grid.services.trailing_market_dispatch_bridge import pending_trailing_buys
+        dispatch = TrailingDispatchStore(self._trailing_reconcile_engine)
+        dispatch.init_schema()
+        manager = TrailingOrderManager(
+            self._trailing_positions, self._trailing_sell_routes, dispatch,
+            userref=self._config.userref, symbol="BTC/EUR", submit=submit,
+        )
+        def pending():
+            return pending_trailing_buys(
+                self._trailing_positions, self._trailing_sell_routes,
+                userref=self._config.userref, symbol="BTC/EUR",
+            )
+        self._attach_trailing_dispatch_for_tests(
+            pending_buys=pending, dispatch_pending=manager.dispatch_pending,
+        )
+
+    def _complete_simulated_trailing_cycle(self, *, buy_txid, expected_volume,
+                                           dispatch, observations, reservations,
+                                           followup_callback):
+        """Verify filled sell and invoke a mock follow-up once in dry-run only."""
+        if not self._config.dry_run:
+            raise RuntimeError("Simulation only; live follow-up is disabled")
+        if not callable(followup_callback):
+            raise ValueError("A simulated follow-up callback is required")
+        from infinity_grid.services.trailing_followup_gate import TrailingFollowupGate
+        gate = TrailingFollowupGate(dispatch=dispatch, observations=observations,
+                                    reservations=reservations)
+        fresh, row = gate.reserve_verified(self._config.userref, "BTC/EUR",
+                                            buy_txid, expected_volume)
+        if not fresh:
+            return "ALREADY_RESERVED"
+        # A durable reservation is not a live order-send authorization.
+        followup_callback(row)
+        return "SIMULATED_FOLLOWUP"
     def _after_buy_acknowledged(self, buy_txid: str) -> None:
         store = self._trailing_buy_eligibility
         if store is None or not isinstance(buy_txid, str) or not buy_txid.strip():
@@ -142,7 +301,7 @@ class GridHODLStrategy(GridStrategyBase):
             if trailing_enabled:
                 workers.append(
                     asyncio.create_task(
-                        self._run_trailing_worker()
+                        self._run_trailing_worker(**self._trailing_worker_dispatch_kwargs())
                     )
                 )
 
@@ -223,8 +382,13 @@ class GridHODLStrategy(GridStrategyBase):
                 "Trailing price queue overflow"
             )    
     
-    async def _run_trailing_worker(self) -> None:
-        """Process BTC prices and persist trailing position updates."""
+    async def _run_trailing_worker(
+        self, *, pending_buys=None, dispatch_pending=None,
+    ) -> None:
+        """Process prices; allow explicit dispatch injection for integration tests."""
+
+        if (pending_buys is None) != (dispatch_pending is None):
+            raise ValueError("Both trailing dispatch callbacks must be provided")
 
         queue = self._trailing_price_queue
         processor = getattr(self, "_trailing_price_processor", None)
@@ -247,6 +411,26 @@ class GridHODLStrategy(GridStrategyBase):
                                 "Trailing positions updated: %s",
                                 changed,
                             )
+
+                        observe = getattr(self, "_observe_pending_trailing_buys", None)
+                        if callable(observe):
+                            pending = await asyncio.to_thread(observe)
+                            if pending:
+                                LOG.info("Trailing positions pending market dispatch: %s", len(pending))
+                                reconcile = getattr(self, "_reconcile_trailing_pending", None)
+                                if callable(reconcile):
+                                    await asyncio.to_thread(reconcile, pending)
+
+                        # Normal strategy startup never supplies these callbacks.
+                        if pending_buys is not None and dispatch_pending is not None:
+                            for buy_txid in await asyncio.to_thread(pending_buys):
+                                outcome = await asyncio.to_thread(dispatch_pending, buy_txid)
+                                if outcome == "UNCERTAIN":
+                                    raise RuntimeError(
+                                        "Trailing dispatch uncertain; reconcile before continuing"
+                                    )
+                                if outcome not in ("ACKNOWLEDGED", "BLOCKED", "NOT_READY"):
+                                    raise RuntimeError("Unexpected trailing dispatch outcome")
                     else:
                         LOG.debug(
                             "Trailing worker received BTC/EUR price: %s",
@@ -400,6 +584,10 @@ class GridHODLStrategy(GridStrategyBase):
 
             if route == "LIMIT":
                 return True
+
+            if route is not None:
+                LOG.error("Unknown sell route %r for buy %s; blocking limit sell", route, buy_txid)
+                return False
 
             eligibility = self._trailing_buy_eligibility
 

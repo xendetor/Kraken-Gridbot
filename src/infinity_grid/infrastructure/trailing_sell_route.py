@@ -44,7 +44,7 @@ class TrailingSellRouteStore:
     def reserve(
         self, userref: int, symbol: str, buy_txid: str, *,
         requested: SellRoute, volume: Decimal | None = None,
-        target_price: Decimal | None = None, distance: Decimal = Decimal("0.005"),
+        target_price: Decimal | None = None, distance: Decimal = Decimal("0.01"),
     ) -> SellRoute:
         """Keep the first committed route. A reservation is not a submission permit."""
         if not symbol.strip() or not buy_txid.strip():

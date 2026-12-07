@@ -1,0 +1,110 @@
+name: Trailing Development Tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/trailing-development-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  trailing-tests:
+    name: Python 3.12 Trailing Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      PYTHONPATH: src
+      INFINITY_GRID_DRY_RUN: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run Trailing Tests
+        run: |
+          python -m pytest tests/trailing \
+            -v \
+            -m "not acceptance" \
+            --ignore=tests/trailing/test_postgresql_concurrency.py \
+            --junitxml=trailing-results.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trailing-test-results
+          path: trailing-results.xml
+          if-no-files-found: warn
+  postgresql-tests:
+    name: PostgreSQL Concurrency Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: gridtest
+          POSTGRES_PASSWORD: gridtest_ci_only
+          POSTGRES_DB: gridtest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gridtest -d gridtest"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      PYTHONPATH: src
+      GRID_TEST_DATABASE_URL: postgresql+psycopg://gridtest:gridtest_ci_only@localhost:5432/gridtest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+          python -m pip install -r requirements-dev.txt
+          python -m pip install "psycopg[binary]"
+
+      - name: Run PostgreSQL concurrency test
+        run: |
+          python -m pytest \
+            tests/trailing/test_postgresql_concurrency.py \
+            -v \
+            -rs \
+            --junitxml=postgresql-results.xml
+
+      - name: Upload PostgreSQL test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgresql-test-results
+          path: postgresql-results.xml
+          if-no-files-found: warn

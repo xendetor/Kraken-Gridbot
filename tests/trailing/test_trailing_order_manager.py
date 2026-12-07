@@ -34,7 +34,8 @@ def setup(path, sender):
 def pending(positions, routes):
     routes.reserve(*KEY, requested="TRAILING", volume=VOLUME, target_price=D("51500"))
     assert positions.record_price(*KEY, price=D("52000"), expected_revision=0)
-    assert positions.record_price(*KEY, price=D("51740"), expected_revision=1)
+    assert not positions.record_price(*KEY, price=D("51740"), expected_revision=1)
+    assert positions.record_price(*KEY, price=D("51480"), expected_revision=1)
 
 
 def test_limit_route_does_not_dispatch(tmp_path):
