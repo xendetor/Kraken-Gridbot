@@ -187,7 +187,9 @@ class GridHODLStrategy(GridStrategyBase):
             available_unreserved_base=available_unreserved_base,
             minimum_volume=minimum_volume, truncate_volume=truncate_volume,
             target_price=target_price,
-        )    def _after_buy_acknowledged(self, buy_txid: str) -> None:
+        )
+
+    def _after_buy_acknowledged(self, buy_txid: str) -> None:
         store = self._trailing_buy_eligibility
         if store is None or not isinstance(buy_txid, str) or not buy_txid.strip():
             return
