@@ -7,6 +7,11 @@ from decimal import Decimal
 from typing import Callable
 
 
+class UncertainAcknowledgement(TimeoutError, RuntimeError):
+    """Unknown Kraken acknowledgement; reconcile before any further action."""
+
+
+
 def make_market_sender(rest_api, *, enabled: bool = False, dry_run: bool = True,
                        truncate_volume: Callable[[Decimal], Decimal] | None = None):
     """Build a one-shot market sell callback compatible with TrailingOrderManager."""
@@ -33,6 +38,6 @@ def make_market_sender(rest_api, *, enabled: bool = False, dry_run: bool = True,
         )
         txid = getattr(result, 'txid', None)
         if not isinstance(txid, str) or not txid.strip():
-            raise RuntimeError('Uncertain Kraken acknowledgement; reconcile, never retry')
+            raise UncertainAcknowledgement('Uncertain Kraken acknowledgement; reconcile, never retry')
         return txid
     return submit
