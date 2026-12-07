@@ -223,8 +223,13 @@ class GridHODLStrategy(GridStrategyBase):
                 "Trailing price queue overflow"
             )    
     
-    async def _run_trailing_worker(self) -> None:
-        """Process BTC prices and persist trailing position updates."""
+    async def _run_trailing_worker(
+        self, *, pending_buys=None, dispatch_pending=None,
+    ) -> None:
+        """Process prices; allow explicit dispatch injection for integration tests."""
+
+        if (pending_buys is None) != (dispatch_pending is None):
+            raise ValueError("Both trailing dispatch callbacks must be provided")
 
         queue = self._trailing_price_queue
         processor = getattr(self, "_trailing_price_processor", None)
@@ -247,6 +252,17 @@ class GridHODLStrategy(GridStrategyBase):
                                 "Trailing positions updated: %s",
                                 changed,
                             )
+
+                        # Normal strategy startup never supplies these callbacks.
+                        if pending_buys is not None and dispatch_pending is not None:
+                            for buy_txid in await asyncio.to_thread(pending_buys):
+                                outcome = await asyncio.to_thread(dispatch_pending, buy_txid)
+                                if outcome == "UNCERTAIN":
+                                    raise RuntimeError(
+                                        "Trailing dispatch uncertain; reconcile before continuing"
+                                    )
+                                if outcome not in ("ACKNOWLEDGED", "BLOCKED", "NOT_READY"):
+                                    raise RuntimeError("Unexpected trailing dispatch outcome")
                     else:
                         LOG.debug(
                             "Trailing worker received BTC/EUR price: %s",
