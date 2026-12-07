@@ -52,7 +52,10 @@ class GridHODLStrategy(GridStrategyBase):
         self._trailing_positions = None
         self._trailing_buy_eligibility = None
         self._trailing_price_processor = None
-        self._trailing_dispatch_callbacks = None        
+        self._trailing_dispatch_callbacks = None
+        self._trailing_reconcile_shadow = False
+        self._trailing_reconcile_engine = None
+        self._trailing_reconcile_last = 0.0        
 
         if config.dry_run or (
             config.exchange.lower() != "kraken"
@@ -63,6 +66,10 @@ class GridHODLStrategy(GridStrategyBase):
 
         positions = TrailingPositionStore(db.engine)
         self._trailing_positions = positions
+        self._trailing_reconcile_engine = db.engine
+        self._trailing_reconcile_shadow = (
+            getenv("INFINITY_GRID_TRAILING_RECONCILE_SHADOW", "false").strip().lower() == "true"
+        )
 
         routes = TrailingSellRouteStore(positions)
         routes.init_schema()
@@ -94,6 +101,46 @@ class GridHODLStrategy(GridStrategyBase):
             scanner = pending_trailing_buys
         return scanner(positions, routes, userref=self._config.userref, symbol="BTC/EUR")
 
+    def _reconcile_trailing_pending(self, buy_txids, *, now=None) -> tuple[tuple[str, str], ...]:
+        """Read-only, rate-limited Kraken reconciliation of already reserved sales.
+
+        Never creates a reservation, sends an order, or releases a dispatch lock.
+        """
+        if not getattr(self, "_trailing_reconcile_shadow", False) or not buy_txids:
+            return ()
+        from time import monotonic
+        if now is None:
+            now = monotonic()
+        last = getattr(self, "_trailing_reconcile_last", 0.0)
+        if now - last < 30.0:
+            return ()
+        self._trailing_reconcile_last = now
+        from infinity_grid.infrastructure.trailing_dispatch import TrailingDispatchStore
+        from infinity_grid.infrastructure.trailing_reconciliation_store import TrailingReconciliationStore
+        from infinity_grid.infrastructure.trailing_database import TrailingPositionStore
+        from infinity_grid.services.trailing_reconciliation_runner import TrailingReconciliationRunner
+        engine = self._trailing_reconcile_engine
+        dispatch = TrailingDispatchStore(engine)
+        results = TrailingReconciliationStore(engine)
+        results.init_schema()
+        positions = TrailingPositionStore(engine)
+        runner = TrailingReconciliationRunner(
+            dispatch=dispatch, results=results, rest_api=self._rest_api,
+            userref=self._config.userref, symbol="BTC/EUR",
+        )
+        observations = []
+        for buy_txid in buy_txids:
+            if dispatch.get(self._config.userref, "BTC/EUR", buy_txid) is None:
+                continue
+            row = positions.get(self._config.userref, "BTC/EUR", buy_txid)
+            if row is None:
+                raise ValueError("Missing trailing position during reconciliation")
+            volume = Decimal(row["volume"])
+            if not volume.is_finite() or volume <= 0:
+                raise ValueError("Invalid trailing position volume")
+            result = runner.check_reserved(buy_txid, volume)
+            observations.append((buy_txid, result.status))
+        return tuple(observations)
     def _attach_trailing_dispatch_for_tests(self, *, pending_buys, dispatch_pending) -> None:
         """Allow mock dispatch only in dry-run test instances, never in live mode."""
         if not self._config.dry_run:
@@ -288,6 +335,9 @@ class GridHODLStrategy(GridStrategyBase):
                             pending = await asyncio.to_thread(observe)
                             if pending:
                                 LOG.info("Trailing positions pending market dispatch: %s", len(pending))
+                                reconcile = getattr(self, "_reconcile_trailing_pending", None)
+                                if callable(reconcile):
+                                    await asyncio.to_thread(reconcile, pending)
 
                         # Normal strategy startup never supplies these callbacks.
                         if pending_buys is not None and dispatch_pending is not None:
