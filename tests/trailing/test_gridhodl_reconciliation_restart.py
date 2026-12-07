@@ -35,7 +35,8 @@ def test_restart_recovers_filled_order_without_resubmission(tmp_path):
                                                  volume=VOLUME, target_price=D('51500'))
             processor = first._trailing_price_processor
             assert processor.on_price(D('52000')) == 1
-            assert processor.on_price(D('51740')) == 1
+            assert processor.on_price(D('51740')) == 0
+            assert processor.on_price(D('51480')) == 1
             position = TrailingPositionStore(engine).get(*KEY)
             intent = position['sell_intent_id']
             dispatch = TrailingDispatchStore(engine)

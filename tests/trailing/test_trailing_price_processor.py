@@ -39,7 +39,9 @@ def test_processor_restores_high_and_latches_only_matching_position(tmp_path):
         with pytest.raises(ValueError):
             processor.on_price(D("NaN"))
         assert processor.on_price(D("51740.01")) == 0
-        assert processor.on_price(D("51740")) == 1
+        assert processor.on_price(D("51740")) == 0
+        assert processor.on_price(D("51480.01")) == 0
+        assert processor.on_price(D("51480")) == 1
         pending = store.get(*first)
         assert pending["status"] == "SELL_PENDING"
         assert pending["sell_intent_id"]
