@@ -71,8 +71,7 @@ def test_timeout_preserves_lock_without_acknowledgement():
 
 def test_missing_acknowledgement_is_uncertain_and_not_retried():
     manager, _, _, dispatch, api = setup_manager(reply='')
-    with pytest.raises(RuntimeError, match='Uncertain'):
-        manager.dispatch_pending(KEY[2])
+    assert manager.dispatch_pending(KEY[2]) == 'UNCERTAIN'
     dispatch.record_acknowledgement.assert_not_called()
     api.create_order.assert_called_once()
 
