@@ -189,6 +189,38 @@ class GridHODLStrategy(GridStrategyBase):
             target_price=target_price,
         )
 
+    def _configure_simulated_market_dispatch(self, *, submit) -> None:
+        """Wire existing dispatch components for explicit dry-run simulation only.
+
+        The caller must inject a fake sender. This method never enables live
+        Kraken orders and is never called by the normal GridHODL startup.
+        """
+        if not self._config.dry_run:
+            raise RuntimeError("Market dispatch simulation requires dry-run")
+        if not callable(submit):
+            raise ValueError("A callable simulated sender is required")
+        if self._trailing_positions is None or self._trailing_sell_routes is None:
+            raise RuntimeError("Trailing stores are unavailable")
+        if self._trailing_dispatch_callbacks is not None:
+            raise RuntimeError("Trailing dispatch already configured")
+        from infinity_grid.infrastructure.trailing_dispatch import TrailingDispatchStore
+        from infinity_grid.services.trailing_order_manager import TrailingOrderManager
+        from infinity_grid.services.trailing_market_dispatch_bridge import pending_trailing_buys
+        dispatch = TrailingDispatchStore(self._trailing_reconcile_engine)
+        dispatch.init_schema()
+        manager = TrailingOrderManager(
+            self._trailing_positions, self._trailing_sell_routes, dispatch,
+            userref=self._config.userref, symbol="BTC/EUR", submit=submit,
+        )
+        def pending():
+            return pending_trailing_buys(
+                self._trailing_positions, self._trailing_sell_routes,
+                userref=self._config.userref, symbol="BTC/EUR",
+            )
+        self._attach_trailing_dispatch_for_tests(
+            pending_buys=pending, dispatch_pending=manager.dispatch_pending,
+        )
+
     def _after_buy_acknowledged(self, buy_txid: str) -> None:
         store = self._trailing_buy_eligibility
         if store is None or not isinstance(buy_txid, str) or not buy_txid.strip():
