@@ -25,6 +25,8 @@ def make_market_sender(rest_api, *, enabled: bool = False, dry_run: bool = True,
         truncated = Decimal(truncate_volume(amount))
         if not truncated.is_finite() or truncated <= 0 or truncated > amount:
             raise ValueError('Invalid truncated sell amount')
+        if truncated != amount:
+            raise ValueError('Sell volume changed by precision handler; reconcile quantity before sending')
         result = rest_api.create_order(
             ordertype='market', side='sell', volume=float(truncated),
             price=0, cl_ord_id=client_order_id, validate=False,
