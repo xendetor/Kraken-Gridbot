@@ -401,6 +401,10 @@ class GridHODLStrategy(GridStrategyBase):
             if route == "LIMIT":
                 return True
 
+            if route is not None:
+                LOG.error("Unknown sell route %r for buy %s; blocking limit sell", route, buy_txid)
+                return False
+
             eligibility = self._trailing_buy_eligibility
 
             if eligibility is None:
