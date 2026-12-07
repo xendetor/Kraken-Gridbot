@@ -49,6 +49,7 @@ class GridHODLStrategy(GridStrategyBase):
         super().__init__(config, event_bus, state_machine, db)
 
         self._trailing_sell_routes = None
+        self._trailing_positions = None
         self._trailing_buy_eligibility = None
         self._trailing_price_processor = None        
 
@@ -60,6 +61,7 @@ class GridHODLStrategy(GridStrategyBase):
             return
 
         positions = TrailingPositionStore(db.engine)
+        self._trailing_positions = positions
 
         routes = TrailingSellRouteStore(positions)
         routes.init_schema()
@@ -79,6 +81,17 @@ class GridHODLStrategy(GridStrategyBase):
             eligibility = TrailingBuyEligibility(db.engine)
             eligibility.init_schema()
             self._trailing_buy_eligibility = eligibility
+
+    def _observe_pending_trailing_buys(self, *, scanner=None) -> tuple[str, ...]:
+        """Read-only inspection; never reserves or submits a Kraken order."""
+        positions = getattr(self, "_trailing_positions", None)
+        routes = getattr(self, "_trailing_sell_routes", None)
+        if positions is None or routes is None:
+            return ()
+        if scanner is None:
+            from infinity_grid.services.trailing_market_dispatch_bridge import pending_trailing_buys
+            scanner = pending_trailing_buys
+        return scanner(positions, routes, userref=self._config.userref, symbol="BTC/EUR")
 
     def _after_buy_acknowledged(self, buy_txid: str) -> None:
         store = self._trailing_buy_eligibility
@@ -252,6 +265,12 @@ class GridHODLStrategy(GridStrategyBase):
                                 "Trailing positions updated: %s",
                                 changed,
                             )
+
+                        observe = getattr(self, "_observe_pending_trailing_buys", None)
+                        if callable(observe):
+                            pending = await asyncio.to_thread(observe)
+                            if pending:
+                                LOG.info("Trailing positions pending market dispatch: %s", len(pending))
 
                         # Normal strategy startup never supplies these callbacks.
                         if pending_buys is not None and dispatch_pending is not None:
