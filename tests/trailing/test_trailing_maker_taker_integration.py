@@ -57,7 +57,8 @@ def test_two_independent_grid_positions_maker_then_taker_handoff(tmp_path):
         assert processor.on_price(D("51500")) == 1
         assert processor.on_price(D("52000")) == 1
         assert positions.get(*KEY2)["status"] == "WAITING"
-        assert processor.on_price(D("51740")) == 1
+        assert processor.on_price(D("51740")) == 0
+        assert processor.on_price(D("51480")) == 1
         first = positions.get(*KEY1)
         assert first["status"] == "SELL_PENDING"
         assert positions.get(*KEY2)["status"] == "WAITING"
